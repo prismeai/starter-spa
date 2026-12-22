@@ -2,8 +2,9 @@ slug: v1/status
 name: API/v1/Status
 description: >-
   Sync: HTTP webhook that returns the current server status. Protected by the
-  _auth guard -- anonymous callers get 401. To expose it publicly, set
-  allow_public: true in the _auth call below (and deploy with PRISMEAI_PUBLIC=true).
+  _auth guard -- anonymous callers get 401, other workspaces 403. To expose it
+  publicly, set allow_public: true in the _auth call below (and deploy with
+  PRISMEAI_SHARING=public).
 when:
   endpoint: v1/status
 do:

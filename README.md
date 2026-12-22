@@ -191,11 +191,11 @@ app.events.on('agent.action', (event) => {
 Add the app's MCP server to the agent (Agent Factory → the agent → MCP servers):
 
 - URL: `<PRISMEAI_API_URL>/workspaces/<workspace id>/webhooks/mcp`
-- No header: the platform calls a server it hosts **as the user who talks to the agent**, so `_auth` sees that user (`auth_type: user`) and the tool runs with their rights.
+- No header: the platform calls a server it hosts **as the user who talks to the agent**, so `_auth` sees that user (`auth_type: user`) and the tool runs with their rights. The call comes from the `agent-factory` workspace, which `mcp` lists in `trusted_workspaces` ([Cross-workspace calls](#cross-workspace-calls)).
 
 The app calls `hello` with `app.callServerTool`, the agent calls the same tool in the conversation, and the result shows as the `hello-card` view (next section). One backend, two ways in, the same user and the same rights.
 
-An org API key (`x-prismeai-api-key` header) is only for a caller without a user: a scheduled automation, a system outside the platform. The tool then sees the key, not a person.
+An org API key (`x-prismeai-api-key` header) is only for a caller without a user, such as a system outside the platform. The tool then sees the key, not a person.
 
 ### Try it in the starter
 
@@ -251,14 +251,22 @@ do:
   # ...your business logic — auth.user_id / auth.orgSlug / auth.auth_type are now trusted
 ```
 
-`_auth` resolves the caller identity into a single `auth` object and rejects
-anonymous callers with `401`. It recognises three caller types:
+The `conditions` block is not optional: `_auth` only returns its refusal, it can
+neither answer for the automation that calls it nor stop it.
+
+`_auth` resolves the caller identity into a single `auth` object and refuses by
+default: `401` without an identity, `403` for a call from a workspace the endpoint
+does not list. It recognises two caller types:
 
 | `auth.auth_type` | When | `auth.user_id` |
 |---|---|---|
 | `user` | The app (`app.webhooks`, `app.callServerTool`: the page adds the session), or a personal access token | the user's id |
 | `apikey` | Org-scoped API key (`x-prismeai-api-key`) | the API key id |
-| `workspace` | Another workspace listed in `config.trusted_source_workspaces` (opt-in) | — |
+
+With `allow_public: true`, every other caller goes through as `anonymous`. A visitor's
+**anonymous session** has a `{{user.id}}` too: `auth.user_id` then holds it, to tell
+visitors apart, and it is empty for the others. So a filled `auth.user_id` does not mean
+signed in: check `auth.auth_type`.
 
 `app.webhooks.call()` and `app.callServerTool()` go through the page, which adds the
 signed-in user's session: a logged-in user sails through, an anonymous caller is
@@ -268,7 +276,7 @@ servers it hosts, so `_auth` resolves them as `user` too.
 
 ### Every tool checks what the caller may do
 
-`_auth` tells **who** calls; it does not decide **what** they may do. Every tool of `mcp`, like every webhook, must check the caller's rights (`auth.user_id`, their organization, their role, `auth.user_permissions`) on the data it reads or changes, and refuse otherwise. The view, the app's page and the agent are only ways in: whoever can reach the tool, from the chat, a view or a direct call to the webhook, gets exactly what the tool lets them have. The app's sharing does not protect a tool, it only decides who opens the page and sees the views.
+`_auth` tells **who** calls; it does not decide **what** they may do. Every tool of `mcp`, like every webhook, must check the caller's rights (`auth.user_id`, their organization, their role, `auth.user_permissions`) on the data it reads or changes, and refuse otherwise. The view, the app's page and the agent are only ways in: whoever can reach the tool, from the chat, a view or a direct call to the webhook, gets exactly what the tool lets them have. Take the identity from `auth` only: a `user_id` or an organization in the body or the query is what the caller claims, never who they are. The app's sharing does not protect a tool, it only decides who opens the page and sees the views.
 
 ### Choosing an auth strategy
 
@@ -292,15 +300,16 @@ exposed this in the automation context (this is what `_auth` reads):
 
 | In the automation | Meaning |
 |---|---|
-| `{{user.id}}` | Logged-in user id (empty for anonymous / pure workspace-JWT calls) |
+| `{{user.id}}` | Caller's user id. Anonymous sessions have one too |
+| `{{user.authData.anonymous}}` | Set for an anonymous session |
 | `{{session.org.slug}}` | Active organisation slug |
 | `{{session.org.groups}}` | Caller's groups in that org |
 | `{{run.permissions}}` | Permission map from the caller's **AI Governance org role** — e.g. `{ "*": { manage: true } }`, `{ "storage:agents": { read: true } }` |
 | `{{run.scopes}}` | Scope list from the org role or API key — e.g. `["*"]`, `["storage:agents:<id>"]` |
-| `{{run.sourceWorkspaceId}}` | Calling workspace id (for cross-workspace calls) |
+| `{{run.sourceWorkspaceId}}` | Id of the workspace the call comes from, set by the platform; empty for a call from outside (the app's page, a script) |
 | `{{user.platformRole}}` | `superadmin` / `root` for platform admins |
 
-So even without a module you can already authorise on `{{user.id}}`, the org, or the
+So even without a module you can already authorise on `auth.user_id`, the org, or the
 role's permissions/scopes — those come straight from the roles defined in AI Governance.
 
 ### Option: centralise RBAC in AI Governance (access-manager)
@@ -327,7 +336,7 @@ API — the `insertBinding` function — and query/remove with `findBindings` /
           resourceType: documents
           resourceId: '{{doc_id}}'
           principalType: user
-          principalId: '{{user.id}}'
+          principalId: '{{auth.user_id}}'
           roleSlug: owner
       output: binding
 ```
@@ -359,16 +368,36 @@ endpoints. Opt in explicitly per endpoint — the default stays closed:
 
 ```yaml
   - _auth:
-      allow_public: true      # anonymous callers pass through as auth_type=anonymous
+      allow_public: true      # callers without an identity pass through as auth_type=anonymous
       output: auth
 ```
 
 ### Cross-workspace calls
 
-If another workspace calls this one with a workspace JWT, its `user.id` is not
-populated — only `run.sourceWorkspaceId` identifies it. Set
-`allow_trusted_workspaces: true` on the `_auth` call and list the caller's slug in
-`config.trusted_source_workspaces` to accept it. Off by default.
+`_auth` refuses a call from another workspace (`403`), signed-in user or not, unless
+the endpoint lists that workspace:
+
+```yaml
+  - _auth:
+      trusted_workspaces:
+        - agent-factory       # a slug of global.workspacesRegistry, or a workspace id
+      output: auth
+```
+
+A listed workspace passes on the identity of its caller, it does not replace it: its
+call still needs a signed-in user or an org API key (`401` otherwise). `mcp` lists
+`agent-factory`, which is how agents reach your tools. List a workspace only on the
+endpoints it needs.
+
+`global.workspacesRegistry` holds the workspaces a platform administrator registered,
+`agent-factory` among them. Any other workspace goes by its id: its slug matches nothing.
+
+The capabilities catalog discovers the tools of a server from its own workspace, so it
+does not list those of `mcp`: type their names, or add that workspace's id.
+
+This workspace is no exception: an automation that calls its own webhook with `fetch`
+is refused. Put what the webhook and a scheduled automation share in an automation
+without endpoint, and call it from both as an instruction (`- my-automation: {}`).
 
 ### Guard every new webhook
 
@@ -611,7 +640,8 @@ cmdkey /generic:prismeai-sandbox /user:%USERNAME% /pass
 | Deploy refused: `bundles[<slug>] is an app in the shared format` | The workspace holds an app built before isolated apps | Deploy to another `PRISMEAI_BUNDLE_SLUG` or workspace, `PRISMEAI_ALLOW_FORMAT_SWITCH=true` to replace it, or use the `legacy-shared` branch |
 | Build: `@prisme.ai/sdk is a platform module` | An import of the platform SDK | Use the `app` object (`app.webhooks`, `app.callServerTool`…) |
 | Build: `The kit is missing` | `vendor/` was deleted | `git checkout vendor` or `npm run sync-kit` |
-| A webhook or tool answers 401 | `_auth` rejected the caller: an anonymous visitor, or a caller without user (a scheduled automation, an external system) | Signed-in app or agent: check the user is signed in. Caller without user: an org API key header. Public endpoint: `allow_public: true` |
+| A webhook or tool answers 401 | `_auth` rejected the caller: an anonymous visitor, or a caller without user (a scheduled automation, an external system) | Signed-in app or agent: check the user is signed in. External system: an org API key header. Scheduled automation: see [Cross-workspace calls](#cross-workspace-calls). Public endpoint: `allow_public: true` |
+| A webhook or tool answers 403 `The calling workspace is not allowed` | The call comes from a workspace the endpoint does not list | Add its id, or its slug if it is in `global.workspacesRegistry`, to `trusted_workspaces` in the `_auth` call |
 | Webhook returns 404 | The path differs from the automation's `endpoint` | Use the `endpoint` of the YAML in `app.webhooks.call(...)` |
 | `npm run dev:live` fails at start | Missing `.env` values | Set `PRISMEAI_API_URL`, `PRISMEAI_WORKSPACE_ID` and a token |
 | `npm run deploy` → `404 /v2/v2/...` | `/v2` missing or doubled in `PRISMEAI_API_URL` | One `/v2`, no trailing slash |

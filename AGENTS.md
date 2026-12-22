@@ -57,11 +57,11 @@ The app is in the **isolated** format: `npm run build` makes one self-contained 
 
 7. **Don't introduce a build for `automations/, imports/, etc.`.** YAMLs under `automations/` are pushed as-is. Don't add a templating layer; keep the YAML plain.
 
-8. **Guard every webhook.** Prisme.ai `when: endpoint:` automations are PUBLIC by default — anyone with the URL can call them, no auth. Every protected webhook MUST call the `_auth` guard first and `break` on `{{auth.error}}` (see `automations/v1/status.yml` for the canonical block; `automations/mcp.yml` is guarded the same way). Leave an endpoint open ONLY by passing `allow_public: true` to `_auth`, so the intent is explicit in the YAML. Event listeners (`when: events:`) don't need it. Never ship a bare `when: endpoint:` automation with no guard. See README → "Webhook auth".
+8. **Guard every webhook.** Prisme.ai `when: endpoint:` automations are PUBLIC by default — anyone with the URL can call them, no auth. Every protected webhook MUST call the `_auth` guard first and `break` on `{{auth.error}}` (see `automations/v1/status.yml` for the canonical block; `automations/mcp.yml` is guarded the same way). Leave an endpoint open ONLY by passing `allow_public: true` to `_auth`, so the intent is explicit in the YAML. Calls from another workspace are refused unless the endpoint lists it in `trusted_workspaces`; `mcp` lists `agent-factory`, keep it there or agents lose the tools. Event listeners (`when: events:`) don't need it. Never ship a bare `when: endpoint:` automation with no guard. See README → "Webhook auth".
 
 9. **Keep the kit in `vendor/`.** Update it with `npm run sync-kit` only, never by hand; it is copied into every bundle. Don't add `@prisme.ai/mcp-apps` to package.json.
 
-10. **Every tool checks the caller's rights on its data.** `_auth` only says who calls. A tool of `mcp` (or a webhook) that reads or changes data checks, from `auth`, that this caller may, and refuses otherwise. Never rely on the app's sharing, the view or the agent to protect it: any of them can be bypassed by calling the webhook.
+10. **Every tool checks the caller's rights on its data.** `_auth` only says who calls. A tool of `mcp` (or a webhook) that reads or changes data checks, from `auth`, that this caller may, and refuses otherwise. Never take the identity from the body, the query or `{{user.id}}` (anonymous sessions have one). On an endpoint with `allow_public`, `auth.user_id` may be an anonymous visitor's: check `auth.auth_type`. Never rely on the app's sharing, the view or the agent to protect it: any of them can be bypassed by calling the webhook.
 
 ---
 

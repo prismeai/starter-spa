@@ -1,103 +1,97 @@
 slug: _auth
 name: Auth Guard
 description: >-
-  Lightweight authentication guard for webhook automations. Prisme.ai webhook
-  endpoints are PUBLIC by default -- anyone with the URL can call them. Put this
-  at the start of every `when: endpoint` automation you want to protect: it
-  rejects anonymous callers with 401 and resolves the caller identity (session
-  user, org API key, or -- when explicitly opted-in -- a trusted source
-  workspace) into a single `auth` object the caller can trust. Modelled on the
-  storage workspace `_auth` middleware, trimmed to identity resolution (no RBAC /
-  resource loading -- add your own once you have collections to protect).
+  Authentication guard for webhook automations. Prisme.ai webhook endpoints are
+  PUBLIC by default -- anyone with the URL can call them. Call it first in every
+  `when: endpoint` automation, then answer and `break` on {{auth.error}}: a
+  sub-automation can neither answer for its caller nor stop it. It says who
+  calls (a signed-in user or an org API key) and refuses everyone else: 401
+  without an identity, anonymous sessions included, 403 for a workspace that
+  trusted_workspaces does not list. It does not check what the caller may do
+  (no RBAC / resource loading -- add your own once you have data to protect).
 private: true
 arguments:
   allow_public:
     type: boolean
     description: >-
-      When true, anonymous (unauthenticated) callers are allowed through with
-      auth_type=anonymous instead of being rejected with 401. Use ONLY for
+      When true, callers _auth would refuse go through as auth_type=anonymous.
+      user_id is then the visitor's anonymous session, if any. Use ONLY for
       endpoints you intentionally leave open (e.g. a public-facing app deployed
-      with PRISMEAI_PUBLIC=true). Defaults to false -- endpoints are protected
-      by default.
-  allow_trusted_workspaces:
-    type: boolean
+      with PRISMEAI_SHARING=public).
+  trusted_workspaces:
+    type: array
     description: >-
-      When true, accept cross-workspace calls from workspaces listed in
-      config.trusted_source_workspaces (resolved via global.workspacesRegistry).
-      Their own auth is already validated, so they are trusted without a session
-      user. Defaults to false -- opt-in per endpoint. Leave off unless you
-      knowingly expose this endpoint to another workspace.
+      Workspaces whose calls keep the identity of the user or API key they run
+      for: a workspace id, or a slug of global.workspacesRegistry (agent-factory,
+      for the tools of an agent). Empty by default: a call from another workspace
+      is refused, even when it runs for a signed-in user.
 do:
-  - comment: |
-      =====================================================================
-      1. CONTEXT (session org, platform admin)
-      =====================================================================
   - set:
-      name: orgSlug
-      value: '{{session.org.slug}}'
+      name: auth
+      value:
+        user_id: ''
+        orgSlug: ''
+        is_platform_admin: false
+  - comment: Set by the platform on every call made by a workspace, and empty on a call from outside (the app's page, a script).
   - set:
-      name: is_platform_admin
-      value: '{% {{user.platformRole}} == "superadmin" || {{user.platformRole}} == "root" %}'
-  - comment: |
-      =====================================================================
-      2. CROSS-WORKSPACE TRUSTED SOURCE DETECTION (opt-in)
-      A workspace JWT does NOT populate user.id -- only run.sourceWorkspaceId
-      identifies the caller. When the caller is listed in
-      config.trusted_source_workspaces, its own auth has already run, so we
-      accept it without a session user.
-      =====================================================================
-  - set:
-      name: is_trusted_source
-      value: false
-  - set:
-      name: source_workspace_id
-      value: '{{run.sourceWorkspaceId}}'
+      name: caller_trusted
+      value: '{% !{{run.sourceWorkspaceId}} %}'
   - conditions:
-      '{{allow_trusted_workspaces}} and {{source_workspace_id}}':
+      '{{run.sourceWorkspaceId}}':
         - repeat:
-            'on': '{{config.trusted_source_workspaces}}'
+            'on': '{{trusted_workspaces}}'
             do:
               - conditions:
-                  '{{source_workspace_id}} == {{global.workspacesRegistry[{{item}}].id}}':
+                  '{{run.sourceWorkspaceId}} == {{item}} or {{run.sourceWorkspaceId}} == {{global.workspacesRegistry[{{item}}].id}}':
                     - set:
-                        name: is_trusted_source
+                        name: caller_trusted
                         value: true
-                    - set:
-                        name: trusted_source_slug
-                        value: '{{item}}'
                     - break:
                         scope: repeat
-  - comment: |
-      =====================================================================
-      3. IDENTITY RESOLUTION -- first matching branch wins
-      =====================================================================
+  - comment: First matching branch wins; whoever matches none is refused.
   - conditions:
-      '{{user.id}}':
-        - comment: Session user (browser call with credentials:'include' or a personal access token)
+      '{{caller_trusted}} and {{user.id}} and !{{user.authData.anonymous}}':
+        - comment: Session user or personal access token. An anonymous session has a user.id too, hence the last test.
         - set:
-            name: user_id
-            value: '{{user.id}}'
-        - set:
-            name: auth_type
-            value: user
-      '{{orgSlug}} && {{run.apiKeyId}}':
+            name: auth
+            value:
+              user_id: '{{user.id}}'
+              auth_type: user
+              orgSlug: '{% {{session.org.slug}} || "" %}'
+              is_platform_admin: '{% {{user.platformRole}} == "superadmin" || {{user.platformRole}} == "root" %}'
+              user_permissions: '{{run.permissions}}'
+              user_scopes: '{{run.scopes}}'
+      '{{caller_trusted}} and {{session.org.slug}} and {{run.apiKeyId}}':
         - comment: Org-scoped API key -- no user, but org context + run.permissions are set
         - set:
-            name: auth_type
-            value: apikey
+            name: auth
+            value:
+              user_id: '{{run.apiKeyId}}'
+              auth_type: apikey
+              orgSlug: '{{session.org.slug}}'
+              is_platform_admin: false
+              user_permissions: '{{run.permissions}}'
+              user_scopes: '{{run.scopes}}'
+      '{{allow_public}} and {{caller_trusted}}':
+        - comment: "user_id: the visitor's anonymous session, empty without one."
         - set:
-            name: apikey_user_id
-            value: '{{run.apiKeyId}}'
-      '{{is_trusted_source}}':
-        - comment: Trusted source workspace -- no session user required
-        - set:
-            name: auth_type
-            value: workspace
+            name: auth
+            value:
+              user_id: '{% {{user.id}} || "" %}'
+              auth_type: anonymous
+              orgSlug: ''
+              is_platform_admin: false
       '{{allow_public}}':
-        - comment: Endpoint opted into public access -- let anonymous callers through
         - set:
-            name: auth_type
+            name: auth.auth_type
             value: anonymous
+      '!{{caller_trusted}}':
+        - set:
+            name: error
+            value:
+              error: FORBIDDEN
+              message: The calling workspace is not allowed
+              status: 403
       default:
         - set:
             name: error
@@ -105,17 +99,13 @@ do:
               error: UNAUTHORIZED
               message: Authentication required
               status: 401
-        - break:
-            scope: automation
 output:
   error: '{{error.error}}'
   message: '{{error.message}}'
   status: '{{error.status}}'
-  user_id: '{% {{user_id}} || {{apikey_user_id}} %}'
-  auth_type: '{{auth_type}}'
-  orgSlug: '{{orgSlug}}'
-  is_platform_admin: '{{is_platform_admin}}'
-  is_trusted_source: '{{is_trusted_source}}'
-  source_workspace_id: '{{source_workspace_id}}'
-  user_permissions: '{{run.permissions}}'
-  user_scopes: '{{run.scopes}}'
+  user_id: '{{auth.user_id}}'
+  auth_type: '{{auth.auth_type}}'
+  orgSlug: '{{auth.orgSlug}}'
+  is_platform_admin: '{{auth.is_platform_admin}}'
+  user_permissions: '{{auth.user_permissions}}'
+  user_scopes: '{{auth.user_scopes}}'
