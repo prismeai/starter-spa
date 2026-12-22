@@ -1,10 +1,13 @@
 slug: mcp
 name: MCP
-description: 'MCP server of the app (JSON-RPC 2.0): tools/list, tools/call, resources/read (the hello-card view the hello tool shows in the chat). The app and the agents call it as the signed-in user; anonymous callers get 401 (_auth).'
+description: 'MCP server of the app (JSON-RPC 2.0): tools/list, tools/call, resources/read (the hello-card view the hello tool shows in the chat). The app and the agents call it as the signed-in user; anonymous callers get 401, other workspaces 403 (_auth).'
 when:
   endpoint: true
 do:
+  - comment: Agents call the tools through agent-factory, as the user who talks to them.
   - _auth:
+      trusted_workspaces:
+        - agent-factory
       output: auth
   - conditions:
       '{{auth.error}}':
