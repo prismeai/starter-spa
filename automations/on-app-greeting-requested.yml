@@ -8,4 +8,4 @@ do:
   - emit:
       event: app.greeting.completed
       payload:
-        message: Hello {{app.greeting.requested.name}} from the automation!
+        message: Hello {{payload.name}} from the automation!
